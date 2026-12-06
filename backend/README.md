@@ -1,11 +1,11 @@
 # AI Data Analyst — Backend
 
-Lightweight FastAPI backend that extracts CSV schemas, calls a fine-tuned Qwen GGUF model via `llama-cli`, validates the JSON output, and returns chart instructions to the React frontend.
+Lightweight FastAPI backend that extracts CSV schemas, calls an external LLM API (Google Gemini by default, or any OpenAI-compatible API), validates the JSON output, and returns chart instructions to the React frontend.
 
 ## Quick Start
 
 ```bash
-# 1. Create virtual environment
+# 1. Create / activate virtual environment
 cd backend
 python -m venv venv
 venv\Scripts\activate        # Windows
@@ -14,31 +14,37 @@ venv\Scripts\activate        # Windows
 # 2. Install dependencies
 pip install -r requirements.txt
 
-# 3. Run the server
-uvicorn main:app --reload --port 8000
-# or simply: python main.py
+# 3. Configure your API key
+copy .env.example .env       # Windows (or cp .env.example .env on macOS/Linux)
+# Edit .env and set LLM_API_KEY=...
+
+# 4. Run the server
+python main.py
+# or: uvicorn main:app --reload --port 8001
 ```
 
-The API docs are available at **http://localhost:8000/docs** (Swagger UI).
+The API docs are available at **http://localhost:8001/docs** (Swagger UI).
 
 ## Endpoints
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET`  | `/health` | Server health check |
+| `GET`  | `/llm-health` | Active LLM provider, model, and API key status |
 | `POST` | `/upload` | Upload a CSV file → returns schema + `session_id` |
 | `POST` | `/analyze` | Send `{ session_id, question }` → returns chart config JSON |
 
-## Configuration
-
-All settings can be overridden via environment variables or a `.env` file placed inside `backend/`:
+## Configuration (`backend/.env`)
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LLAMA_CLI_PATH` | `../llama.cpp/build/bin/Release/llama-cli.exe` | Path to llama-cli binary |
-| `MODEL_PATH` | `../qwen GGUF mode/qwen-q4.gguf` | Path to GGUF model file |
-| `LLM_TIMEOUT_SECONDS` | `120` | Max seconds for LLM subprocess |
-| `LLM_MAX_TOKENS` | `200` | Max generation tokens |
+| `LLM_PROVIDER` | `gemini` | `"gemini"` or `"openai"` (any OpenAI-compatible API) |
+| `LLM_API_KEY` | `""` | API key (`GEMINI_API_KEY` / `OPENAI_API_KEY` also work) |
+| `LLM_MODEL` | `gemini-3.5-flash-lite` / `gpt-4o-mini` | Model ID for the selected provider |
+| `LLM_BASE_URL` | Provider default | Custom base URL (e.g. Groq, OpenRouter, Together, Ollama) |
+| `LLM_TIMEOUT_SECONDS` | `60` | Max seconds per LLM HTTP request |
+| `LLM_MAX_TOKENS` | `300` | Max generation tokens |
+| `LLM_TEMPERATURE` | `0.0` | Sampling temperature |
 | `MAX_CSV_SIZE_MB` | `50` | Max upload file size |
 | `CORS_ORIGINS` | `["*"]` | Allowed CORS origins |
 
@@ -48,9 +54,12 @@ All settings can be overridden via environment variables or a `.env` file placed
 backend/
 ├── main.py              # FastAPI app + endpoints
 ├── config.py            # Pydantic settings
+├── llm_client.py        # Async Gemini & OpenAI-compatible HTTP client
+├── prompt_builder.py    # System + user prompt builder
+├── json_validator.py    # JSON extraction, validation & auto-fix
+├── .env.example         # Environment variable template
 ├── requirements.txt     # Python dependencies
 ├── utils/
-│   ├── csv_parser.py    # CSV parsing + in-memory session store
-│   └── llm.py           # llama-cli subprocess + JSON validation
+│   └── csv_parser.py    # CSV parsing + in-memory session store
 └── README.md
 ```

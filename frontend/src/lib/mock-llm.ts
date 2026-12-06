@@ -2,9 +2,9 @@ export interface ChartInstruction {
   task: 'plot' | 'summarize' | 'compare';
   chart: 'line' | 'bar' | 'stacked_bar' | 'pie' | 'histogram' | 'box' | 'scatter' | 'area' | 'heatmap' | 'table';
   x: string;
-  y: string;
-  group_by?: string;
-  aggregation: 'sum' | 'mean' | 'count' | 'median' | 'max' | 'min';
+  y: string | null;
+  group_by?: string | null;
+  aggregation: 'sum' | 'mean' | 'count' | 'median' | 'max' | 'min' | 'none';
   filters: Record<string, any>;
   bins?: number | null;
   sort?: 'asc' | 'desc' | null;
@@ -134,7 +134,7 @@ export function validateChartInstruction(json: any): { valid: boolean; errors: s
   if (!json.task) errors.push('Missing "task" field');
   if (!json.chart) errors.push('Missing "chart" field');
   if (!json.x) errors.push('Missing "x" field');
-  if (!json.y) errors.push('Missing "y" field');
+  if (json.chart !== 'histogram' && !json.y) errors.push('Missing "y" field');
   if (!json.aggregation) errors.push('Missing "aggregation" field');
   const validCharts = ['line', 'bar', 'stacked_bar', 'pie', 'histogram', 'box', 'scatter', 'area', 'heatmap', 'table'];
   if (json.chart && !validCharts.includes(json.chart)) errors.push(`Unsupported chart type: "${json.chart}"`);

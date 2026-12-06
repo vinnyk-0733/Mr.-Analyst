@@ -1,43 +1,41 @@
 """
 Centralized configuration for the AI Data Analyst backend.
-All settings can be overridden via environment variables or a .env file.
+All settings can be overridden via environment variables or backend/.env.
 """
 
-import os
+from __future__ import annotations
+
 from pathlib import Path
 
 from pydantic_settings import BaseSettings
 
 _BACKEND_DIR = Path(__file__).resolve().parent
-_PROJECT_ROOT = _BACKEND_DIR.parent
 
+_DEFAULT_MODELS = {
+    "gemini": "gemini-3.5-flash-lite",
+    "openai": "gpt-4o-mini",
+}
 
-def _detect_cpu_threads() -> int:
-    """Use ~75% of available cores, minimum 2."""
-    cores = os.cpu_count() or 4
-    return max(2, int(cores * 0.75))
+_DEFAULT_BASE_URLS = {
+    "gemini": "https://generativelanguage.googleapis.com/v1beta",
+    "openai": "https://api.openai.com/v1",
+}
 
 
 class Settings(BaseSettings):
-    # ── Paths ────────────────────────────────────────────────────────
-    LLAMA_SERVER_PATH: str = str(
-        _PROJECT_ROOT / "llama.cpp" / "build" / "bin" / "Release" / "llama-server.exe"
-    )
-    MODEL_PATH: str = str(_PROJECT_ROOT / "qwen GGUF mode" / "qwen-q4.gguf")
-
-    # ── Llama server parameters ─────────────────────────────────────
-    LLAMA_SERVER_PORT: int = 8090
-    LLAMA_THREADS: int = 10
-    LLAMA_CTX_SIZE: int = 2048
-    LLAMA_PARALLEL: int = 6       # concurrent inference slots
-    LLAMA_BATCH_SIZE: int = 512
+    # ── LLM Provider ("gemini" or "openai" for any OpenAI-compatible API) ─
+    LLM_PROVIDER: str = "gemini"
+    LLM_API_KEY: str = ""
+    GEMINI_API_KEY: str = ""
+    OPENAI_API_KEY: str = ""
+    LLM_MODEL: str = ""
+    LLM_BASE_URL: str = ""
 
     # ── LLM generation parameters ───────────────────────────────────
-    LLM_TIMEOUT_SECONDS: int = 120
-    LLM_MAX_TOKENS: int = 200
+    LLM_TIMEOUT_SECONDS: int = 60
+    LLM_MAX_TOKENS: int = 300
     LLM_TEMPERATURE: float = 0.0
     LLM_TOP_P: float = 1.0
-    LLM_REPEAT_PENALTY: float = 1.0
 
     # ── Concurrency control ─────────────────────────────────────────
     MAX_CONCURRENT_REQUESTS: int = 12
@@ -49,6 +47,31 @@ class Settings(BaseSettings):
     CORS_ORIGINS: list[str] = ["*"]
 
     model_config = {"env_file": str(_BACKEND_DIR / ".env"), "extra": "ignore"}
+
+    def normalized_provider(self) -> str:
+        provider = (self.LLM_PROVIDER or "gemini").strip().lower()
+        if provider in ("openai-compatible", "openai_compatible", "groq", "openrouter", "together", "custom"):
+            return "openai"
+        return provider
+
+    def resolved_api_key(self) -> str:
+        if self.LLM_API_KEY.strip():
+            return self.LLM_API_KEY.strip()
+        if self.normalized_provider() == "gemini" and self.GEMINI_API_KEY.strip():
+            return self.GEMINI_API_KEY.strip()
+        if self.normalized_provider() == "openai" and self.OPENAI_API_KEY.strip():
+            return self.OPENAI_API_KEY.strip()
+        return ""
+
+    def resolved_model(self) -> str:
+        if self.LLM_MODEL.strip():
+            return self.LLM_MODEL.strip()
+        return _DEFAULT_MODELS.get(self.normalized_provider(), "gemini-3.5-flash-lite")
+
+    def resolved_base_url(self) -> str:
+        if self.LLM_BASE_URL.strip():
+            return self.LLM_BASE_URL.strip().rstrip("/")
+        return _DEFAULT_BASE_URLS.get(self.normalized_provider(), _DEFAULT_BASE_URLS["gemini"])
 
 
 settings = Settings()

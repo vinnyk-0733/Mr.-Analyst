@@ -12,6 +12,8 @@ import { aggregateData, pivotForGroupBy } from '@/lib/aggregation';
 const COLORS = [
   'hsl(250, 80%, 60%)', 'hsl(190, 80%, 50%)', 'hsl(340, 75%, 55%)',
   'hsl(160, 60%, 45%)', 'hsl(30, 90%, 55%)', 'hsl(280, 70%, 55%)',
+  'hsl(210, 85%, 55%)', 'hsl(120, 55%, 45%)', 'hsl(10, 80%, 58%)',
+  'hsl(45, 90%, 50%)',
 ];
 
 interface ChartRendererProps {
@@ -23,14 +25,27 @@ interface ChartRendererProps {
 export default function ChartRenderer({ data, instruction, chartId }: ChartRendererProps) {
   const { chart, x, y, group_by, aggregation } = instruction;
 
-  const aggregated = useMemo(() => aggregateData(data, instruction), [data, instruction]);
+  const yKey = y || x;
+
+  const aggregated = useMemo(
+    () => aggregateData(data, { ...instruction, y: yKey }),
+    [data, instruction, yKey]
+  );
+
+  const pieData = useMemo(() => {
+    if (chart !== 'pie') return [];
+    const base = group_by
+      ? aggregateData(data, { ...instruction, y: yKey, group_by: undefined })
+      : aggregated;
+    return base.filter(r => Number(r[yKey]) > 0);
+  }, [chart, group_by, data, instruction, yKey, aggregated]);
 
   const pivoted = useMemo(() => {
     if (group_by && ['line', 'bar', 'stacked_bar', 'area'].includes(chart)) {
-      return pivotForGroupBy(aggregated, x, y, group_by);
+      return pivotForGroupBy(aggregated, x, yKey, group_by);
     }
     return aggregated;
-  }, [aggregated, x, y, group_by, chart]);
+  }, [aggregated, x, yKey, group_by, chart]);
 
   const groups = useMemo(() => {
     if (!group_by) return [];
@@ -49,9 +64,9 @@ export default function ChartRenderer({ data, instruction, chartId }: ChartRende
               <Tooltip contentStyle={{ background: 'hsl(var(--card))', color: 'hsl(var(--card-foreground))', border: '1px solid hsl(var(--border))', borderRadius: 8 }} />
               <Legend />
               {groups.length > 0 ? groups.map((g, i) => (
-                <Line key={g} type="monotone" dataKey={g} stroke={COLORS[i % COLORS.length]} strokeWidth={2} dot={{ r: 3 }} />
+                <Line key={g} type="monotone" dataKey={g} stroke={COLORS[i % COLORS.length]} strokeWidth={2} dot={{ r: 3 }} connectNulls />
               )) : (
-                <Line type="monotone" dataKey={y} stroke={COLORS[0]} strokeWidth={2} dot={{ r: 3 }} />
+                <Line type="monotone" dataKey={yKey} stroke={COLORS[0]} strokeWidth={2} dot={{ r: 3 }} />
               )}
             </LineChart>
           </ResponsiveContainer>
@@ -70,7 +85,7 @@ export default function ChartRenderer({ data, instruction, chartId }: ChartRende
               {groups.length > 0 ? groups.map((g, i) => (
                 <Bar key={g} dataKey={g} fill={COLORS[i % COLORS.length]} stackId={chart === 'stacked_bar' ? 'stack' : undefined} />
               )) : (
-                <Bar dataKey={y} fill={COLORS[0]} />
+                <Bar dataKey={yKey} fill={COLORS[0]} />
               )}
             </BarChart>
           </ResponsiveContainer>
@@ -86,9 +101,9 @@ export default function ChartRenderer({ data, instruction, chartId }: ChartRende
               <Tooltip contentStyle={{ background: 'hsl(var(--card))', color: 'hsl(var(--card-foreground))', border: '1px solid hsl(var(--border))', borderRadius: 8 }} />
               <Legend />
               {groups.length > 0 ? groups.map((g, i) => (
-                <Area key={g} type="monotone" dataKey={g} stroke={COLORS[i % COLORS.length]} fill={COLORS[i % COLORS.length]} fillOpacity={0.2} />
+                <Area key={g} type="monotone" dataKey={g} stroke={COLORS[i % COLORS.length]} fill={COLORS[i % COLORS.length]} fillOpacity={0.2} connectNulls />
               )) : (
-                <Area type="monotone" dataKey={y} stroke={COLORS[0]} fill={COLORS[0]} fillOpacity={0.2} />
+                <Area type="monotone" dataKey={yKey} stroke={COLORS[0]} fill={COLORS[0]} fillOpacity={0.2} />
               )}
             </AreaChart>
           </ResponsiveContainer>
@@ -99,15 +114,15 @@ export default function ChartRenderer({ data, instruction, chartId }: ChartRende
           <ResponsiveContainer width="100%" height={350}>
             <PieChart>
               <Pie
-                data={aggregated}
-                dataKey={y}
+                data={pieData}
+                dataKey={yKey}
                 nameKey={x}
                 cx="50%"
                 cy="50%"
                 outerRadius={120}
                 label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
               >
-                {aggregated.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+                {pieData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
               </Pie>
               <Tooltip contentStyle={{ background: 'hsl(var(--card))', color: 'hsl(var(--card-foreground))', border: '1px solid hsl(var(--border))', borderRadius: 8 }} />
               <Legend />
@@ -115,26 +130,95 @@ export default function ChartRenderer({ data, instruction, chartId }: ChartRende
           </ResponsiveContainer>
         );
 
-      case 'scatter':
+      case 'scatter': {
+        const yKey = y || x;
+        const validPoints = aggregated.filter(
+          r => r[x] !== null && r[x] !== undefined && r[x] !== '' && !isNaN(Number(r[yKey]))
+        );
+        const isNumericX =
+          validPoints.length > 0 && validPoints.every(r => !isNaN(Number(r[x])));
+
+        const categories = isNumericX
+          ? []
+          : Array.from(new Set(validPoints.map(r => String(r[x]))));
+
+        const scatterData = validPoints.map(r => ({
+          ...r,
+          [x]: isNumericX ? Number(r[x]) : String(r[x]),
+          [yKey]: Number(r[yKey]),
+          ...(isNumericX ? {} : { __xIndex: categories.indexOf(String(r[x])) }),
+        }));
+
         return (
           <ResponsiveContainer width="100%" height={350}>
             <ScatterChart>
               <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-              <XAxis dataKey={x} name={x} tick={{ fontSize: 12 }} stroke="hsl(var(--muted-foreground))" />
-              <YAxis dataKey={y} name={y} tick={{ fontSize: 12 }} stroke="hsl(var(--muted-foreground))" />
-              <Tooltip contentStyle={{ background: 'hsl(var(--card))', color: 'hsl(var(--card-foreground))', border: '1px solid hsl(var(--border))', borderRadius: 8 }} />
+              {isNumericX ? (
+                <XAxis
+                  type="number"
+                  dataKey={x}
+                  name={x}
+                  domain={['auto', 'auto']}
+                  padding={{ left: 16, right: 16 }}
+                  tick={{ fontSize: 12 }}
+                  stroke="hsl(var(--muted-foreground))"
+                />
+              ) : (
+                <XAxis
+                  type="number"
+                  dataKey="__xIndex"
+                  name={x}
+                  domain={[-0.5, Math.max(categories.length - 0.5, 0.5)]}
+                  ticks={categories.map((_, idx) => idx)}
+                  tickFormatter={(idx) => categories[idx] ?? ''}
+                  tick={{ fontSize: 12 }}
+                  stroke="hsl(var(--muted-foreground))"
+                />
+              )}
+              <YAxis
+                type="number"
+                dataKey={yKey}
+                name={yKey}
+                domain={['auto', 'auto']}
+                padding={{ top: 16, bottom: 16 }}
+                tick={{ fontSize: 12 }}
+                stroke="hsl(var(--muted-foreground))"
+              />
+              <Tooltip
+                cursor={{ strokeDasharray: '3 3' }}
+                formatter={(value: any, name: any, item: any) => {
+                  if (!isNumericX && name === x && item?.payload) {
+                    return [item.payload[x], name];
+                  }
+                  return [value, name];
+                }}
+                contentStyle={{ background: 'hsl(var(--card))', color: 'hsl(var(--card-foreground))', border: '1px solid hsl(var(--border))', borderRadius: 8 }}
+              />
               <Legend />
               {groups.length > 0 ? groups.map((g, i) => (
-                <Scatter key={g} name={g} data={aggregated.filter(r => r[group_by!] === g)} fill={COLORS[i % COLORS.length]} />
+                <Scatter
+                  key={g}
+                  name={g}
+                  data={scatterData.filter(r => String(r[group_by!]) === g)}
+                  fill={COLORS[i % COLORS.length]}
+                />
               )) : (
-                <Scatter name={y} data={aggregated} fill={COLORS[0]} />
+                <Scatter name={yKey} data={scatterData} fill={COLORS[0]} />
               )}
             </ScatterChart>
           </ResponsiveContainer>
         );
+      }
 
       case 'table':
       default:
+        if (aggregated.length === 0) {
+          return (
+            <div className="flex h-[200px] items-center justify-center text-sm text-muted-foreground">
+              No matching records found for the current filters.
+            </div>
+          );
+        }
         return (
           <div className="max-h-[400px] overflow-auto">
             <Table>

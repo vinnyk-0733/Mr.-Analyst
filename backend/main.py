@@ -1,12 +1,11 @@
 """
-AI Data Analyst — FastAPI Backend (Optimized)
+AI Data Analyst — FastAPI Backend
 
-High-performance backend that:
-  1. Manages a persistent llama.cpp server process
-  2. Accepts CSV uploads and extracts schema
-  3. Calls the LLM via HTTP (not subprocess per request)
-  4. Validates the chart-instruction JSON
-  5. Returns structured JSON to the React frontend
+Lightweight FastAPI backend that:
+  1. Accepts CSV uploads and extracts schema
+  2. Calls an external LLM API (Gemini or any OpenAI-compatible API)
+  3. Validates and auto-fixes the chart-instruction JSON
+  4. Returns structured JSON to the React frontend
 """
 
 from __future__ import annotations
@@ -19,11 +18,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from config import settings
-import llama_server
-import llama_client
-from prompt_builder import build_prompt
+import llm_client
+from prompt_builder import build_messages, build_prompt
 from json_validator import extract_json, validate_chart_json
-from utils.csv_parser import get_column_names, get_dataframe, parse_csv
+from utils.csv_parser import get_column_names, get_dataframe, get_schema, parse_csv
 
 # ── Logging ─────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -33,24 +31,26 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-# ── Lifespan — start/stop llama server ──────────────────────────────
+# ── Lifespan — close pooled HTTP client on shutdown ─────────────────
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Start llama-server on startup, stop on shutdown."""
-    logger.info("Starting llama-server (persistent mode)...")
-    llama_server.start()
-    logger.info("Backend ready — llama-server is healthy")
+    status = llm_client.health_status()
+    logger.info(
+        "Backend ready — provider=%s model=%s api_key_configured=%s",
+        status["provider"],
+        status["model"],
+        status["api_key_configured"],
+    )
     yield
-    logger.info("Shutting down llama-server...")
-    await llama_client.close_client()
-    llama_server.stop()
+    logger.info("Shutting down HTTP client...")
+    await llm_client.close_client()
 
 
 # ── App ─────────────────────────────────────────────────────────────
 app = FastAPI(
     title="AI Data Analyst",
     description="CSV schema extractor + LLM chart planner + JSON validator",
-    version="2.0.0",
+    version="3.0.0",
     lifespan=lifespan,
 )
 
@@ -82,10 +82,8 @@ async def health():
 
 @app.get("/llm-health")
 async def llm_health():
-    """Check the persistent llama-server status."""
-    result = await llama_server.health_check()
-    result["server_alive"] = llama_server.is_alive()
-    return result
+    """Check the configured external LLM API status."""
+    return llm_client.health_status()
 
 
 @app.post("/upload")
@@ -124,10 +122,9 @@ async def upload_csv(file: UploadFile = File(...)):
 @app.post("/analyze")
 async def analyze(req: AnalyzeRequest):
     """
-    Accept a question, call the LLM via the persistent server,
+    Accept a question, call the configured LLM API,
     validate the JSON, and return the chart configuration.
     """
-    # Retrieve session data
     column_names = get_column_names(req.session_id)
     if column_names is None:
         raise HTTPException(
@@ -136,18 +133,23 @@ async def analyze(req: AnalyzeRequest):
         )
 
     df = get_dataframe(req.session_id)
+    full_schema = get_schema(req.session_id)
+    numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
 
-    # Build prompt and call LLM
-    prompt = build_prompt(column_names, req.question)
+    system_prompt, user_prompt = build_messages(
+        column_names, req.question, numeric_columns=numeric_cols, schema=full_schema
+    )
+    display_prompt = build_prompt(
+        column_names, req.question, numeric_columns=numeric_cols, schema=full_schema
+    )
     logger.info("Analyzing question: %s", req.question)
 
     try:
-        raw_output = await llama_client.complete(prompt)
+        raw_output = await llm_client.complete(system_prompt, user_prompt)
     except RuntimeError as exc:
         logger.error("LLM call failed: %s", exc)
         raise HTTPException(status_code=500, detail=f"LLM inference failed: {exc}")
 
-    # Extract JSON from raw output
     try:
         chart_json = extract_json(raw_output)
     except ValueError as exc:
@@ -157,29 +159,32 @@ async def analyze(req: AnalyzeRequest):
             detail=f"Model did not return valid JSON. {exc}",
         )
 
-    # Validate
     chart_json, errors = validate_chart_json(chart_json, df, req.question)
     if errors:
-        logger.warning(f"RAW LLM OUTPUT: {raw_output}")
+        logger.warning("RAW LLM OUTPUT: %s", raw_output)
         logger.warning("Validation errors: %s", errors)
         raise HTTPException(
             status_code=400,
             detail={"message": "Invalid chart instruction from model.", "errors": errors},
         )
 
-    # Build schema summary for the response
     schema = {
         "column_names": column_names,
         "row_count": len(df),
     }
 
-    logger.info("Analysis complete — chart=%s, x=%s, y=%s",
-                chart_json.get("chart"), chart_json.get("x"), chart_json.get("y"))
+    logger.info(
+        "Analysis complete — chart=%s, x=%s, y=%s",
+        chart_json.get("chart"),
+        chart_json.get("x"),
+        chart_json.get("y"),
+    )
 
     return {
         "chart_config": chart_json,
         "schema": schema,
         "row_count": len(df),
+        "prompt": display_prompt,
     }
 
 

@@ -1,6 +1,7 @@
 inventory.csv
 sass_revenue_data.csv
 support_usage.csv
-llama.cpp
-qwen GGUF mode
+sales_analytics_100.csv
 not related to code
+backend/.env
+.env

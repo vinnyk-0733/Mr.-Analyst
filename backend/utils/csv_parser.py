@@ -14,7 +14,7 @@ from typing import Any
 import pandas as pd
 
 # ── In-memory session store ─────────────────────────────────────────
-_sessions: dict[str, pd.DataFrame] = {}
+_sessions: dict[str, dict[str, Any]] = {}
 
 _DATE_PATTERNS = [
     re.compile(r"^\d{4}-\d{2}-\d{2}$"),
@@ -86,7 +86,6 @@ def parse_csv(file_bytes: bytes, filename: str) -> dict:
     )
 
     session_id = uuid.uuid4().hex
-    _sessions[session_id] = df
 
     columns_info: list[dict] = []
     for col in df.columns:
@@ -120,17 +119,25 @@ def parse_csv(file_bytes: bytes, filename: str) -> dict:
         "column_names": list(df.columns),
         "fileName": filename,
     }
+    _sessions[session_id] = {"df": df, "schema": schema}
     return {"session_id": session_id, "schema": schema}
 
 
 def get_dataframe(session_id: str) -> pd.DataFrame | None:
     """Retrieve a previously stored DataFrame by session ID."""
-    return _sessions.get(session_id)
+    session = _sessions.get(session_id)
+    return session["df"] if session else None
+
+
+def get_schema(session_id: str) -> dict | None:
+    """Retrieve the parsed schema dict for a session, or None if not found."""
+    session = _sessions.get(session_id)
+    return session["schema"] if session else None
 
 
 def get_column_names(session_id: str) -> list[str] | None:
     """Return column names for a session, or None if not found."""
-    df = _sessions.get(session_id)
+    df = get_dataframe(session_id)
     if df is None:
         return None
     return list(df.columns)

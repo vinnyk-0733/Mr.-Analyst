@@ -21,6 +21,7 @@ export interface AnalyzeResponse {
     chart_config: ChartInstruction;
     schema: { column_names: string[]; row_count: number };
     row_count: number;
+    prompt?: string;
 }
 
 /** Upload a CSV file to the backend */
@@ -61,15 +62,7 @@ export async function analyzeQuestion(
     const data: AnalyzeResponse = await res.json();
     const instruction = data.chart_config;
 
-    // Build prompt for display purposes
-    const prompt = `<|im_start|>system
-You are an expert data analyst. Given column names and a user question, output ONLY a valid JSON object. No explanation. No markdown. Just raw JSON.
-<|im_end|>
-<|im_start|>user
-Columns: ${columns.join(', ')}
-Question: ${question}
-<|im_end|>
-<|im_start|>assistant`;
+    const prompt = data.prompt || `[user]\nColumns: ${columns.join(', ')}\nQuestion: ${question}`;
 
     const rawJson = JSON.stringify(instruction, null, 2);
 

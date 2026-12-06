@@ -8,7 +8,7 @@ function median(arr: number[]): number {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-function aggregate(values: number[], agg: string): number {
+export function aggregateValues(values: number[], agg: string): number {
   if (values.length === 0) return 0;
   switch (agg) {
     case 'sum': return values.reduce((a, b) => a + b, 0);
@@ -17,56 +17,103 @@ function aggregate(values: number[], agg: string): number {
     case 'median': return median(values);
     case 'max': return Math.max(...values);
     case 'min': return Math.min(...values);
+    case 'none': return values[0];
     default: return values.reduce((a, b) => a + b, 0);
   }
 }
 
+function compareValues(a: any, b: any): number {
+  const numA = Number(a);
+  const numB = Number(b);
+  if (a !== '' && b !== '' && !isNaN(numA) && !isNaN(numB)) {
+    return numA - numB;
+  }
+  const strA = String(a ?? '');
+  const strB = String(b ?? '');
+  return strA.localeCompare(strB);
+}
+
 export function applyFilters(data: Row[], filters: Record<string, any>): Row[] {
   if (!filters || Object.keys(filters).length === 0) return data;
-  return data.filter(row => Object.entries(filters).every(([key, val]) => row[key] === val));
+  return data.filter(row =>
+    Object.entries(filters).every(([key, val]) => {
+      if (val === undefined || val === null || val === '') return true;
+      const cell = String(row[key] ?? '').trim().toLowerCase();
+      if (Array.isArray(val)) {
+        return val.some(v => String(v ?? '').trim().toLowerCase() === cell);
+      }
+      return cell === String(val).trim().toLowerCase();
+    })
+  );
 }
 
 export function aggregateData(
   data: Row[],
   instruction: ChartInstruction
 ): Row[] {
-  const { x, y, group_by, aggregation, filters, sort } = instruction;
+  const { x, y, group_by, aggregation, filters, sort, chart } = instruction;
   const filtered = applyFilters(data, filters);
 
-  const groups = new Map<string, number[]>();
+  if (!y) {
+    return filtered;
+  }
+
+  if (aggregation === 'none') {
+    if (chart === 'table') {
+      const copy = [...filtered];
+      if (sort === 'asc') copy.sort((a, b) => compareValues(a[x], b[x]));
+      else if (sort === 'desc') copy.sort((a, b) => compareValues(b[x], a[x]));
+      return copy;
+    }
+
+    const raw = filtered
+      .filter(row => !isNaN(Number(row[y])))
+      .map(row => {
+        const entry: Row = { [x]: row[x], [y]: Number(row[y]) };
+        if (group_by) entry[group_by] = row[group_by] ?? 'Unknown';
+        return entry;
+      });
+    if (sort === 'asc') raw.sort((a, b) => compareValues(a[x], b[x]));
+    else if (sort === 'desc') raw.sort((a, b) => compareValues(b[x], a[x]));
+    return raw;
+  }
+
+  const groups = new Map<string, { rawX: any; values: number[] }>();
 
   filtered.forEach(row => {
-    const xVal = String(row[x] ?? 'Unknown');
+    const rawX = row[x] ?? 'Unknown';
+    const xVal = String(rawX);
     const groupVal = group_by ? String(row[group_by] ?? 'Unknown') : '__all__';
     const key = `${xVal}|||${groupVal}`;
-    if (!groups.has(key)) groups.set(key, []);
+    if (!groups.has(key)) groups.set(key, { rawX, values: [] });
     const yVal = Number(row[y]);
-    if (!isNaN(yVal)) groups.get(key)!.push(yVal);
+    if (!isNaN(yVal)) groups.get(key)!.values.push(yVal);
   });
 
   const result: Row[] = [];
-  groups.forEach((values, key) => {
-    const [xVal, groupVal] = key.split('|||');
-    const entry: Row = { [x]: xVal, [y]: Math.round(aggregate(values, aggregation) * 100) / 100 };
+  groups.forEach(({ rawX, values }, key) => {
+    const [, groupVal] = key.split('|||');
+    const entry: Row = {
+      [x]: rawX,
+      [y]: Math.round(aggregateValues(values, aggregation) * 100) / 100,
+    };
     if (group_by && groupVal !== '__all__') entry[group_by] = groupVal;
     result.push(entry);
   });
 
-  if (sort === 'asc') result.sort((a, b) => (a[x] > b[x] ? 1 : -1));
-  else if (sort === 'desc') result.sort((a, b) => (a[x] < b[x] ? 1 : -1));
+  if (sort === 'asc') result.sort((a, b) => compareValues(a[x], b[x]));
+  else if (sort === 'desc') result.sort((a, b) => compareValues(b[x], a[x]));
 
   return result;
 }
 
 export function pivotForGroupBy(data: Row[], x: string, y: string, groupBy: string): Row[] {
   const pivotMap = new Map<string, Row>();
-  const groups = new Set<string>();
 
   data.forEach(row => {
     const xVal = String(row[x]);
     const group = String(row[groupBy]);
-    groups.add(group);
-    if (!pivotMap.has(xVal)) pivotMap.set(xVal, { [x]: xVal });
+    if (!pivotMap.has(xVal)) pivotMap.set(xVal, { [x]: row[x] });
     pivotMap.get(xVal)![group] = row[y];
   });
 
@@ -102,18 +149,24 @@ export function computeCorrelationMatrix(data: Row[], numericColumns: string[]):
   for (let i = 0; i < cols.length; i++) {
     matrix[i] = [];
     for (let j = 0; j < cols.length; j++) {
-      const xVals = data.map(r => Number(r[cols[i]])).filter(v => !isNaN(v));
-      const yVals = data.map(r => Number(r[cols[j]])).filter(v => !isNaN(v));
-      const len = Math.min(xVals.length, yVals.length);
+      const pairs: [number, number][] = [];
+      for (const r of data) {
+        const xv = Number(r[cols[i]]);
+        const yv = Number(r[cols[j]]);
+        if (!isNaN(xv) && !isNaN(yv)) {
+          pairs.push([xv, yv]);
+        }
+      }
+      const len = pairs.length;
       if (len < 2) { matrix[i][j] = 0; continue; }
 
-      const xMean = xVals.slice(0, len).reduce((a, b) => a + b, 0) / len;
-      const yMean = yVals.slice(0, len).reduce((a, b) => a + b, 0) / len;
+      const xMean = pairs.reduce((s, p) => s + p[0], 0) / len;
+      const yMean = pairs.reduce((s, p) => s + p[1], 0) / len;
 
       let num = 0, denX = 0, denY = 0;
-      for (let k = 0; k < len; k++) {
-        const dx = xVals[k] - xMean;
-        const dy = yVals[k] - yMean;
+      for (const [xv, yv] of pairs) {
+        const dx = xv - xMean;
+        const dy = yv - yMean;
         num += dx * dy;
         denX += dx * dx;
         denY += dy * dy;
